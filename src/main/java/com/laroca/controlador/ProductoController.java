@@ -190,6 +190,11 @@ public class ProductoController {
                     actualizarEstadoGuardar();
                 });
 
+        // El lector USB funciona como teclado y envía Enter al terminar.
+        // En modo Nuevo, se consulta el código completo y se muestran los
+        // datos del producto si ya está registrado.
+        txtCodigo.setOnAction(event -> buscarCodigoEscaneado());
+
         // Nombre del producto: máximo 50 caracteres.
         txtNombre.textProperty().addListener(
                 (observable, anterior, actual) -> {
@@ -263,6 +268,66 @@ public class ProductoController {
         btnEliminar.setDisable(true);
 
         bloquearFormulario(true);
+    }
+
+    /**
+     * Atiende el Enter enviado por el lector de códigos de barras.
+     * Si el código ya existe, carga sus datos y bloquea el formulario para
+     * impedir que se registre un segundo producto con el mismo código.
+     * Si no existe, deja el código capturado para continuar con el alta.
+     */
+    private void buscarCodigoEscaneado() {
+
+        // Esta búsqueda automática aplica al alta de productos, no a la edición.
+        if (modoEdicion || txtCodigo.isDisabled()) {
+            return;
+        }
+
+        String codigo = txtCodigo.getText() == null
+                ? "" : txtCodigo.getText().trim();
+
+        if (codigo.isEmpty()) {
+            return;
+        }
+
+        if (!codigo.matches("\\d{1,50}")) {
+            mostrarAlerta(
+                    Alert.AlertType.WARNING,
+                    "Código no válido",
+                    "El código de barras solo puede contener números y tener hasta 50 dígitos.");
+            txtCodigo.requestFocus();
+            txtCodigo.selectAll();
+            return;
+        }
+
+        Producto existente = dao.listar().stream()
+                .filter(producto -> producto.getCodigoBarras() != null
+                        && producto.getCodigoBarras().trim().equalsIgnoreCase(codigo))
+                .findFirst()
+                .orElse(null);
+
+        if (existente == null) {
+            // Código nuevo: se conserva y se continúa capturando el producto.
+            txtNombre.requestFocus();
+            return;
+        }
+
+        // Cargar toda la información del producto encontrado.
+        productoSeleccionado = existente;
+        mostrarProducto(existente);
+
+        // No se entra en modo edición: el objetivo es informar que ya existe,
+        // no permitir guardar otro registro con el mismo código.
+        modoEdicion = false;
+        bloquearFormulario(true);
+        btnEliminar.setDisable(true);
+
+        mostrarAlerta(
+                Alert.AlertType.WARNING,
+                "Producto ya registrado",
+                "Este código de barras ya pertenece a un producto existente.\n\n"
+                        + "Se muestran sus datos para que puedas identificarlo.\n"
+                        + "No es posible registrar otro producto con el mismo código.");
     }
 
     private void actualizarEstadoGuardar() {

@@ -13,11 +13,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.LocalDate;
-import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.format.ResolverStyle;
-import java.time.format.TextStyle;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -73,15 +71,6 @@ public class EstadisticasGeneralesController {
 
     private static final String ACTIVO = "UPPER(COALESCE(TRIM(%s.estado), '')) IN ('', 'ACTIVO')";
 
-    // Opción del combo Periodo: un mes o todo el historial.
-    private record Periodo(String etiqueta, LocalDate desde, LocalDate hasta) {
-
-        @Override
-        public String toString() {
-            return etiqueta;
-        }
-    }
-
     // idCategoria null = "Todas".
     private record OpcionCategoria(Integer idCategoria, String texto) {
 
@@ -113,7 +102,6 @@ public class EstadisticasGeneralesController {
         }
     }
 
-    @FXML private ComboBox<Periodo> cmbPeriodo;
     @FXML private ComboBox<OpcionCategoria> cmbCategoria;
     @FXML private DatePicker dpDesde;
     @FXML private DatePicker dpHasta;
@@ -164,14 +152,9 @@ public class EstadisticasGeneralesController {
 
     private final CategoriaDAO categoriaDAO = new CategoriaDAO();
 
-    // Evita recargar mientras se llenan los combos por código.
+    // Evita recargar mientras se llenan los filtros por código.
     private boolean cargandoFiltros;
     private boolean actualizandoFechas;
-    // Límites reales del historial disponibles para los selectores de fecha.
-    private LocalDate primeraFechaHistorica;
-
-    private static final String PERIODO_HISTORICO = "Histórico completo";
-    private static final String PERIODO_PERSONALIZADO = "Rango personalizado";
 
     // Espera breve antes de consultar, para no hacerlo en cada tecla.
     private final PauseTransition recarga = new PauseTransition(Duration.millis(300));
@@ -211,30 +194,17 @@ public class EstadisticasGeneralesController {
 
         recarga.setOnFinished(e -> cargarDatosDashboard());
 
-        // Al elegir un mes o el histórico, se aplican sus fechas.
-        // "Rango personalizado" conserva las fechas que escribió el usuario.
-        cmbPeriodo.valueProperty().addListener((obs, antes, periodo) -> {
-            if (periodo != null && !cargandoFiltros) {
-                if (periodo.desde() != null && periodo.hasta() != null) {
-                    actualizandoFechas = true;
-                    try {
-                        dpDesde.setValue(periodo.desde());
-                        dpHasta.setValue(periodo.hasta());
-                    } finally {
-                        actualizandoFechas = false;
-                    }
-                }
-                programarRecarga();
-            }
-        });
-
         cmbCategoria.valueProperty().addListener((obs, antes, ahora) -> {
             if (ahora != null) {
                 programarRecarga();
             }
         });
 
-        cargarFiltrosDinamicos();
+        cargarFiltros();
+        LocalDate hoy = LocalDate.now();
+        dpDesde.setValue(hoy.withDayOfMonth(1));
+        dpHasta.setValue(hoy);
+        aplicarLimitesFechas();
         cargarDatosDashboard();
     }
 
@@ -247,18 +217,14 @@ public class EstadisticasGeneralesController {
     private void configurarFecha(DatePicker selector) {
         selector.valueProperty().addListener((obs, antes, ahora) -> {
             if (!actualizandoFechas && !cargandoFiltros) {
-                marcarRangoPersonalizado();
                 programarRecarga();
             }
         });
         selector.getEditor().textProperty().addListener((obs, antes, ahora) -> {
             if (!actualizandoFechas && !cargandoFiltros) {
                 LocalDate escrita = interpretarFecha(ahora);
-                // Solo cambiar a personalizado cuando el texto sea una fecha válida.
+                // Solo confirmar el texto cuando representa una fecha válida.
                 if (escrita != null && !escrita.equals(selector.getValue())) {
-                    // Solo se considera personalizado si la fecha realmente cambió.
-                    // JavaFX también actualiza el texto del editor al cargar un periodo;
-                    // ese refresco visual no debe cambiar el periodo seleccionado.
                     selector.setValue(escrita);
                 }
             }
@@ -282,22 +248,6 @@ public class EstadisticasGeneralesController {
                 return interpretarFecha(texto);
             }
         });
-    }
-
-    private void marcarRangoPersonalizado() {
-        if (cmbPeriodo == null || cargandoFiltros || actualizandoFechas) {
-            return;
-        }
-        Periodo seleccionado = cmbPeriodo.getValue();
-        if (seleccionado == null || !PERIODO_PERSONALIZADO.equals(seleccionado.etiqueta())) {
-            for (Periodo opcion : cmbPeriodo.getItems()) {
-                if (PERIODO_PERSONALIZADO.equals(opcion.etiqueta())) {
-                    cmbPeriodo.setValue(opcion);
-                    return;
-                }
-            }
-            cmbPeriodo.setValue(new Periodo(PERIODO_PERSONALIZADO, null, null));
-        }
     }
 
     private static LocalDate interpretarFecha(String texto) {
@@ -328,94 +278,10 @@ public class EstadisticasGeneralesController {
         return selector.getValue();
     }
 
-    // Meses disponibles desde el primer movimiento histórico hasta el actual.
-    // Al abrir el dashboard se selecciona siempre el mes actual.
-    private void cargarFiltrosDinamicos() {
+    // Carga únicamente las categorías; las fechas son libres y las elige el usuario.
+    private void cargarFiltros() {
         cargandoFiltros = true;
-
         try {
-            Periodo previo = cmbPeriodo.getValue();
-            List<Periodo> periodos = new ArrayList<>();
-            YearMonth actual = YearMonth.now();
-            LocalDate primeraFecha = null;
-
-            // Primer movimiento activo entre ventas, compras, mermas y devoluciones.
-            String sqlPrimera = "SELECT MIN(f) FROM ("
-                    + "SELECT MIN(DATE(v.fecha)) AS f FROM Ventas v "
-                    + "WHERE v.fecha IS NOT NULL AND " + activo("v") + " "
-                    + "UNION ALL SELECT MIN(c.fecha) FROM Compras c "
-                    + "WHERE c.fecha IS NOT NULL AND " + activo("c") + " "
-                    + "UNION ALL SELECT MIN(m.fecha) FROM Mermas m "
-                    + "WHERE m.fecha IS NOT NULL AND " + activo("m") + " "
-                    + "UNION ALL SELECT MIN(dc.fecha) FROM Devolucion_Clientes dc "
-                    + "WHERE dc.fecha IS NOT NULL AND " + activo("dc") + " "
-                    + "UNION ALL SELECT MIN(dp.fecha) FROM Devolucion_Proveedores dp "
-                    + "WHERE dp.fecha IS NOT NULL AND " + activo("dp") + ") t";
-
-            try (Connection conexion = Conexion.conectar()) {
-                if (conexion == null) {
-                    lblEstado.setText("No se pudo conectar con la base de datos.");
-                } else {
-                    try (PreparedStatement ps = conexion.prepareStatement(sqlPrimera);
-                         ResultSet rs = ps.executeQuery()) {
-                        if (rs.next() && rs.getDate(1) != null) {
-                            primeraFecha = rs.getDate(1).toLocalDate();
-                        }
-                    }
-                }
-            } catch (SQLException e) {
-                e.printStackTrace();
-                lblEstado.setText("Error al cargar los periodos: " + e.getMessage());
-            }
-
-            primeraFechaHistorica = primeraFecha == null || primeraFecha.isAfter(LocalDate.now())
-                    ? LocalDate.now() : primeraFecha;
-            aplicarLimitesFechas();
-
-            YearMonth primerMes = primeraFechaHistorica == null
-                    ? actual : YearMonth.from(primeraFechaHistorica);
-
-            // Mes actual primero, seguido de los meses anteriores.
-            for (YearMonth ym = actual; !ym.isBefore(primerMes); ym = ym.minusMonths(1)) {
-                periodos.add(mes(ym, primeraFechaHistorica));
-            }
-
-            // Evita dejar vacío el selector si no hay movimientos históricos.
-            if (periodos.isEmpty()) {
-                periodos.add(mes(actual, primeraFechaHistorica));
-            }
-
-            LocalDate hoy = LocalDate.now();
-            LocalDate inicioHistorico = primeraFechaHistorica == null ? hoy : primeraFechaHistorica;
-            periodos.add(new Periodo(PERIODO_HISTORICO, inicioHistorico, hoy));
-            periodos.add(new Periodo(PERIODO_PERSONALIZADO, null, null));
-
-            cmbPeriodo.getItems().setAll(periodos);
-
-            // Al abrir por primera vez, el mes actual es el predeterminado.
-            // Si se recargan filtros, se conserva el mes que estaba seleccionado.
-            Periodo seleccion = periodos.get(0);
-            if (previo != null) {
-                for (Periodo p : periodos) {
-                    if (p.etiqueta().equals(previo.etiqueta())) {
-                        seleccion = p;
-                        break;
-                    }
-                }
-            }
-
-            cmbPeriodo.setValue(seleccion);
-            if (seleccion.desde() != null && seleccion.hasta() != null) {
-                actualizandoFechas = true;
-                try {
-                    dpDesde.setValue(seleccion.desde());
-                    dpHasta.setValue(seleccion.hasta());
-                } finally {
-                    actualizandoFechas = false;
-                }
-            }
-
-            // Categorías: activas y, al final, inactivas.
             OpcionCategoria previa = cmbCategoria.getValue();
             List<OpcionCategoria> categorias = new ArrayList<>();
             List<OpcionCategoria> inactivas = new ArrayList<>();
@@ -444,7 +310,6 @@ public class EstadisticasGeneralesController {
                 }
             }
             cmbCategoria.setValue(elegida);
-
         } finally {
             cargandoFiltros = false;
         }
@@ -452,15 +317,13 @@ public class EstadisticasGeneralesController {
 
     private void aplicarLimitesFechas() {
         LocalDate hoy = LocalDate.now();
-        LocalDate minimo = primeraFechaHistorica == null ? hoy : primeraFechaHistorica;
 
-        // DatePicker no tiene setMin/setMax. Los límites se aplican
-        // deshabilitando las celdas fuera del rango permitido.
+        // No se permite elegir fechas futuras. Se puede consultar cualquier fecha pasada.
         dpDesde.setDayCellFactory(picker -> new DateCell() {
             @Override
             public void updateItem(LocalDate fecha, boolean vacia) {
                 super.updateItem(fecha, vacia);
-                setDisable(vacia || fecha.isBefore(minimo) || fecha.isAfter(hoy));
+                setDisable(vacia || fecha.isAfter(hoy));
             }
         });
 
@@ -468,22 +331,16 @@ public class EstadisticasGeneralesController {
             @Override
             public void updateItem(LocalDate fecha, boolean vacia) {
                 super.updateItem(fecha, vacia);
-                setDisable(vacia || fecha.isBefore(minimo) || fecha.isAfter(hoy));
+                setDisable(vacia || fecha.isAfter(hoy));
             }
         });
     }
 
     private boolean validarRangoFechas(LocalDate desde, LocalDate hasta, boolean mostrarEnBarra) {
         LocalDate hoy = LocalDate.now();
-        LocalDate minimo = primeraFechaHistorica == null ? hoy : primeraFechaHistorica;
 
         if (desde == null || hasta == null) {
             if (mostrarEnBarra) lblEstado.setText("Selecciona las fechas Desde y Hasta.");
-            return false;
-        }
-        if (desde.isBefore(minimo) || hasta.isBefore(minimo)) {
-            if (mostrarEnBarra) lblEstado.setText("No puedes consultar fechas anteriores al primer movimiento registrado ("
-                    + Formato.fecha(minimo) + ").");
             return false;
         }
         if (desde.isAfter(hoy) || hasta.isAfter(hoy)) {
@@ -495,24 +352,6 @@ public class EstadisticasGeneralesController {
             return false;
         }
         return true;
-    }
-
-    private static Periodo mes(YearMonth ym, LocalDate primeraFechaHistorica) {
-        String nombre = ym.getMonth().getDisplayName(TextStyle.FULL, ESPANOL);
-        String etiqueta = nombre.substring(0, 1).toUpperCase(ESPANOL) + nombre.substring(1) + " " + ym.getYear();
-        LocalDate hoy = LocalDate.now();
-        LocalDate inicioMes = ym.atDay(1);
-        LocalDate finMes = ym.atEndOfMonth();
-
-        // En el primer mes con movimientos, el periodo comienza en el primer
-        // movimiento registrado, no en un día anterior al historial disponible.
-        LocalDate desde = primeraFechaHistorica != null
-                && YearMonth.from(primeraFechaHistorica).equals(ym)
-                ? primeraFechaHistorica
-                : inicioMes;
-        LocalDate hasta = finMes.isAfter(hoy) ? hoy : finMes;
-
-        return new Periodo(etiqueta, desde, hasta);
     }
 
     private static String activo(String alias) {
@@ -534,7 +373,7 @@ public class EstadisticasGeneralesController {
         cargarDatosDashboard();
     }
 
-    /** Actualiza los periodos disponibles y vuelve a consultar los datos. */
+    /** Actualiza las categorías y vuelve a consultar el rango de fechas seleccionado. */
     @FXML
     private void handleActualizar() {
         if (!Sesion.tienePermiso("ESTADISTICAS_GENERALES")) {
@@ -542,7 +381,7 @@ public class EstadisticasGeneralesController {
         }
 
         recarga.stop();
-        cargarFiltrosDinamicos();
+        cargarFiltros();
         cargarDatosDashboard();
     }
 
@@ -563,8 +402,8 @@ public class EstadisticasGeneralesController {
         LocalDate hasta = leerFecha(dpHasta);
 
         if (!validarRangoFechas(desde, hasta, false)) {
-            mostrarError("Periodo no válido", "El rango debe estar entre el primer movimiento registrado y hoy, "
-                    + "y la fecha Desde no puede ser posterior a Hasta.");
+            mostrarError("Fechas no válidas", "Selecciona un rango válido entre fechas pasadas y hoy. "
+                    + "La fecha Desde no puede ser posterior a Hasta.");
             return;
         }
 
@@ -616,8 +455,8 @@ public class EstadisticasGeneralesController {
         LocalDate desde = leerFecha(dpDesde);
         LocalDate hasta = leerFecha(dpHasta);
 
-        if (desde == null || hasta == null || hasta.isBefore(desde)) {
-            throw new IllegalStateException("El periodo seleccionado no es válido.");
+        if (!validarRangoFechas(desde, hasta, false)) {
+            throw new IllegalStateException("El rango de fechas seleccionado no es válido.");
         }
 
         String categoria = cmbCategoria.getValue() == null
@@ -982,7 +821,7 @@ public class EstadisticasGeneralesController {
         return lista;
     }
 
-    // Periodo y categoría de una consulta.
+    // Rango de fechas y categoría de una consulta.
     private record Filtro(LocalDate desde, LocalDate hasta, Integer idCategoria) {
 
         // FROM y WHERE comunes de las consultas sobre ventas activas.

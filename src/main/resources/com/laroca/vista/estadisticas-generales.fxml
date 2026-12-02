@@ -15,7 +15,7 @@
 <?import javafx.scene.layout.Region?>
 <?import javafx.scene.layout.VBox?>
 
-<!-- Estadísticas generales. -->
+<!-- Estadísticas generales con rango de fechas personalizado. -->
 <BorderPane prefWidth="900.0" prefHeight="600.0"
             minWidth="900.0" minHeight="600.0"
             maxWidth="900.0" maxHeight="600.0"
@@ -46,18 +46,14 @@
                 <Label fx:id="lblFecha" styleClass="fecha"/>
             </HBox>
 
-            <HBox styleClass="barra-filtros">
-                <VBox styleClass="filtro">
-                    <Label text="Periodo" styleClass="etiqueta-filtro"/>
-                    <ComboBox fx:id="cmbPeriodo" prefWidth="170.0"/>
-                </VBox>
+            <HBox styleClass="barra-filtros" spacing="12.0">
                 <VBox styleClass="filtro">
                     <Label text="Desde" styleClass="etiqueta-filtro"/>
-                    <DatePicker fx:id="dpDesde" prefWidth="120.0" promptText="dd/mm/aaaa"/>
+                    <DatePicker fx:id="dpDesde" prefWidth="145.0" promptText="dd/mm/aaaa"/>
                 </VBox>
                 <VBox styleClass="filtro">
                     <Label text="Hasta" styleClass="etiqueta-filtro"/>
-                    <DatePicker fx:id="dpHasta" prefWidth="120.0" promptText="dd/mm/aaaa"/>
+                    <DatePicker fx:id="dpHasta" prefWidth="145.0" promptText="dd/mm/aaaa"/>
                 </VBox>
                 <VBox styleClass="filtro">
                     <Label text="Categoría" styleClass="etiqueta-filtro"/>
@@ -70,7 +66,6 @@
     <center>
         <ScrollPane fitToWidth="true" hbarPolicy="NEVER" styleClass="fondo-desplazable">
             <VBox styleClass="contenido-estadisticas">
-
                 <HBox styleClass="fila-tarjetas">
                     <VBox styleClass="tarjeta-resumen" HBox.hgrow="ALWAYS" maxWidth="Infinity">
                         <Label text="Ventas del periodo" styleClass="tarjeta-titulo"/>
@@ -155,7 +150,6 @@
                     </VBox>
                 </HBox>
 
-                <!-- NUEVO: compras desglosadas por proveedor -->
                 <HBox styleClass="fila-paneles">
                     <VBox styleClass="panel-seccion" HBox.hgrow="ALWAYS" prefWidth="430.0">
                         <Label text="Compras por proveedor" styleClass="titulo-seccion"/>
@@ -168,8 +162,6 @@
                             </columns>
                         </TableView>
                     </VBox>
-
-                    <!-- NUEVO: mermas desglosadas por producto -->
                     <VBox styleClass="panel-seccion" HBox.hgrow="ALWAYS" prefWidth="430.0">
                         <Label text="Mermas por producto" styleClass="titulo-seccion"/>
                         <Label text="Unidades perdidas e importe de las mermas" styleClass="subtitulo-seccion"/>
@@ -182,14 +174,13 @@
                         </TableView>
                     </VBox>
                 </HBox>
-
             </VBox>
         </ScrollPane>
     </center>
 
     <bottom>
         <HBox styleClass="pie">
-            <Label fx:id="lblEstado" text="Genera las estadísticas para ver el periodo." styleClass="texto-pie"/>
+            <Label fx:id="lblEstado" text="Selecciona un rango de fechas para consultar las estadísticas." styleClass="texto-pie"/>
         </HBox>
     </bottom>
 </BorderPane>
