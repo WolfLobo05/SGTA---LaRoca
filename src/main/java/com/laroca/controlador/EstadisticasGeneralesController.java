@@ -215,28 +215,6 @@ public class EstadisticasGeneralesController {
     }
 
     private void configurarFecha(DatePicker selector) {
-        selector.valueProperty().addListener((obs, antes, ahora) -> {
-            if (!actualizandoFechas && !cargandoFiltros) {
-                programarRecarga();
-            }
-        });
-        selector.getEditor().textProperty().addListener((obs, antes, ahora) -> {
-            if (!actualizandoFechas && !cargandoFiltros) {
-                LocalDate escrita = interpretarFecha(ahora);
-                // Solo confirmar el texto cuando representa una fecha válida.
-                if (escrita != null && !escrita.equals(selector.getValue())) {
-                    selector.setValue(escrita);
-                }
-            }
-        });
-
-        // Confirma lo escrito al salir del campo.
-        selector.focusedProperty().addListener((obs, antes, enfocado) -> {
-            if (!enfocado) {
-                leerFecha(selector);
-            }
-        });
-
         selector.setConverter(new StringConverter<>() {
             @Override
             public String toString(LocalDate fecha) {
@@ -246,6 +224,50 @@ public class EstadisticasGeneralesController {
             @Override
             public LocalDate fromString(String texto) {
                 return interpretarFecha(texto);
+            }
+        });
+
+        // Valida cualquier cambio realizado desde el calendario o el campo de texto.
+        selector.valueProperty().addListener((obs, anterior, nueva) -> {
+            if (actualizandoFechas || cargandoFiltros) {
+                return;
+            }
+
+            if (!fechaPermitida(selector, nueva)) {
+                actualizandoFechas = true;
+                try {
+                    selector.setValue(anterior);
+                    selector.getEditor().setText(
+                            anterior == null ? "" : Formato.fecha(anterior));
+                } finally {
+                    actualizandoFechas = false;
+                }
+                lblEstado.setText(mensajeFechaInvalida(selector));
+                aplicarLimitesFechas();
+                return;
+            }
+
+            aplicarLimitesFechas();
+            programarRecarga();
+        });
+
+        // Permite escribir la fecha manualmente, pero solo confirma fechas válidas.
+        selector.getEditor().textProperty().addListener((obs, anterior, texto) -> {
+            if (actualizandoFechas || cargandoFiltros) {
+                return;
+            }
+
+            LocalDate escrita = interpretarFecha(texto);
+            if (escrita != null && fechaPermitida(selector, escrita)
+                    && !escrita.equals(selector.getValue())) {
+                selector.setValue(escrita);
+            }
+        });
+
+        // Si el texto está incompleto o es inválido al salir del campo, se restaura.
+        selector.focusedProperty().addListener((obs, antes, enfocado) -> {
+            if (!enfocado) {
+                leerFecha(selector);
             }
         });
     }
@@ -262,20 +284,62 @@ public class EstadisticasGeneralesController {
         }
     }
 
-    // Lee lo escrito en el selector aunque todavía no se haya confirmado.
-    private static LocalDate leerFecha(DatePicker selector) {
+    // Comprueba que la fecha no sea futura y que respete el otro extremo del rango.
+    private boolean fechaPermitida(DatePicker selector, LocalDate fecha) {
+        if (fecha == null) {
+            return true;
+        }
+
+        LocalDate hoy = LocalDate.now();
+        if (fecha.isAfter(hoy)) {
+            return false;
+        }
+
+        if (selector == dpDesde) {
+            LocalDate hasta = dpHasta.getValue();
+            return hasta == null || !fecha.isAfter(hasta);
+        }
+
+        if (selector == dpHasta) {
+            LocalDate desde = dpDesde.getValue();
+            return desde == null || !fecha.isBefore(desde);
+        }
+
+        return true;
+    }
+
+    private String mensajeFechaInvalida(DatePicker selector) {
+        if (selector.getValue() != null && selector.getValue().isAfter(LocalDate.now())) {
+            return "No puedes seleccionar una fecha posterior a hoy.";
+        }
+        return "El rango no es válido: Desde debe ser igual o anterior a Hasta.";
+    }
+
+    // Lee lo escrito; si no es válido, conserva y muestra la última fecha aceptada.
+    private LocalDate leerFecha(DatePicker selector) {
         String texto = selector.getEditor().getText();
+        LocalDate fecha = interpretarFecha(texto);
 
-        if (texto != null && !texto.isBlank()) {
-            LocalDate fecha = interpretarFecha(texto);
-
-            if (fecha != null && !fecha.equals(selector.getValue())) {
+        if (fecha != null && fechaPermitida(selector, fecha)) {
+            if (!fecha.equals(selector.getValue())) {
                 selector.setValue(fecha);
             }
             return fecha;
         }
 
-        return selector.getValue();
+        LocalDate anterior = selector.getValue();
+        actualizandoFechas = true;
+        try {
+            selector.getEditor().setText(
+                    anterior == null ? "" : Formato.fecha(anterior));
+        } finally {
+            actualizandoFechas = false;
+        }
+
+        if (texto != null && !texto.isBlank()) {
+            lblEstado.setText("Fecha inválida. Se conservó la última fecha válida.");
+        }
+        return anterior;
     }
 
     // Carga únicamente las categorías; las fechas son libres y las elige el usuario.
@@ -317,21 +381,26 @@ public class EstadisticasGeneralesController {
 
     private void aplicarLimitesFechas() {
         LocalDate hoy = LocalDate.now();
+        LocalDate desde = dpDesde.getValue();
+        LocalDate hasta = dpHasta.getValue();
 
-        // No se permite elegir fechas futuras. Se puede consultar cualquier fecha pasada.
+        // Desde no puede superar Hasta ni ser posterior a hoy.
         dpDesde.setDayCellFactory(picker -> new DateCell() {
             @Override
             public void updateItem(LocalDate fecha, boolean vacia) {
                 super.updateItem(fecha, vacia);
-                setDisable(vacia || fecha.isAfter(hoy));
+                setDisable(vacia || fecha.isAfter(hoy)
+                        || (hasta != null && fecha.isAfter(hasta)));
             }
         });
 
+        // Hasta no puede ser anterior a Desde ni posterior a hoy.
         dpHasta.setDayCellFactory(picker -> new DateCell() {
             @Override
             public void updateItem(LocalDate fecha, boolean vacia) {
                 super.updateItem(fecha, vacia);
-                setDisable(vacia || fecha.isAfter(hoy));
+                setDisable(vacia || fecha.isAfter(hoy)
+                        || (desde != null && fecha.isBefore(desde)));
             }
         });
     }
