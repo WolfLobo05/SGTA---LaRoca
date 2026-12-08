@@ -5,6 +5,8 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 
 import com.laroca.dao.CompraDAO;
 import com.laroca.dao.ProductoDAO;
@@ -16,6 +18,7 @@ import com.laroca.modelo.Producto;
 import com.laroca.modelo.Proveedor;
 import com.laroca.modelo.Sesion;
 
+import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.collections.FXCollections;
@@ -28,7 +31,9 @@ import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.ContextMenu;
 import javafx.scene.control.Label;
+import javafx.scene.control.MenuItem;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
@@ -36,11 +41,15 @@ import javafx.scene.control.TextField;
 import javafx.scene.control.TextFormatter;
 import javafx.scene.control.cell.PropertyValueFactory;
 import javafx.scene.input.KeyCode;
+import javafx.geometry.Side;
 import javafx.stage.Stage;
 import javafx.stage.Window;
+import javafx.util.Duration;
 import javafx.util.StringConverter;
 
 public class RegistrarCompraController {
+
+    private static final int MAX_SUGERENCIAS = 8;
 
     @FXML
     private Button btnNuevaCompra;
@@ -102,8 +111,16 @@ public class RegistrarCompraController {
     private final ObservableList<DetalleCompra> carrito =
             FXCollections.observableArrayList();
 
-    // Producto identificado por código o mediante Buscar.
+    // Producto identificado por código, sugerencia o mediante Buscar.
     private Producto productoElegido;
+
+    private final ContextMenu menuSugerencias = new ContextMenu();
+
+    // Agrupa las pulsaciones rápidas para no consultar por cada carácter.
+    private final PauseTransition pausaBusqueda =
+            new PauseTransition(Duration.millis(450));
+
+    private boolean actualizandoCodigo;
 
     @FXML
     public void initialize() {
@@ -169,12 +186,8 @@ public class RegistrarCompraController {
                                 ? cambio
                                 : null));
 
-        /*
-         * LECTOR DE CÓDIGOS DE BARRAS:
-         * El lector envía Enter después de cada lectura.
-         * Se procesa automáticamente el producto escaneado.
-         */
-        txtCodigo.setOnAction(event -> procesarEntradaCodigo());
+        // Sugerencias al escribir y lectura automática con el escáner.
+        configurarBusquedaDinamica();
 
         cmbProveedor.setConverter(new StringConverter<Proveedor>() {
             @Override
@@ -382,49 +395,154 @@ public class RegistrarCompraController {
      */
     private void procesarEntradaCodigo() {
 
+        pausaBusqueda.stop();
+
         String texto = txtCodigo.getText() == null
                 ? ""
                 : txtCodigo.getText().trim();
 
         if (texto.isEmpty()) {
+            menuSugerencias.hide();
             return;
         }
 
-        // Primero se busca una coincidencia exacta del código.
+        // Primero se prioriza el código exacto para que el lector funcione
+        // incluso si la lista de sugerencias alcanzó a aparecer.
         Producto producto = productoDAO.buscarActivoPorCodigo(texto);
 
+        if (producto != null) {
+            menuSugerencias.hide();
+            elegirProducto(producto);
+
+            // Si no existe un precio anterior, se solicita capturarlo.
+            if (txtPrecio.getText() == null
+                    || txtPrecio.getText().trim().isEmpty()) {
+
+                mostrarAlerta(
+                        "Precio de compra pendiente",
+                        "El producto " + producto.getNombre()
+                                + " todavía no tiene un precio de compra registrado."
+                                + "\nCaptura el precio para agregarlo.");
+
+                txtPrecio.requestFocus();
+                txtPrecio.selectAll();
+                return;
+            }
+
+            // Cada lectura del escáner representa una unidad.
+            txtCantidad.setText("1");
+            agregarProducto();
+            return;
+        }
+
+        // Si no era un código exacto y hay sugerencias, Enter selecciona
+        // la primera coincidencia de la búsqueda escrita manualmente.
+        if (menuSugerencias.isShowing()
+                && !menuSugerencias.getItems().isEmpty()) {
+            menuSugerencias.getItems().get(0).fire();
+            return;
+        }
+
+        // Conserva el buscador manual para textos sin coincidencia exacta.
+        resolverProducto();
+    }
+
+    // =========================================================
+    // BÚSQUEDA DINÁMICA Y SUGERENCIAS
+    // =========================================================
+
+    private void configurarBusquedaDinamica() {
+
+        pausaBusqueda.setOnFinished(event ->
+                mostrarSugerencias(txtCodigo.getText()));
+
+        txtCodigo.textProperty().addListener((obs, anterior, actual) -> {
+
+            if (actualizandoCodigo) {
+                return;
+            }
+
+            // Si el usuario modifica el texto, deja de estar seleccionado
+            // el producto anterior.
+            productoElegido = null;
+            pausaBusqueda.stop();
+            menuSugerencias.hide();
+
+            if (actual == null || actual.isBlank()) {
+                return;
+            }
+
+            // El escáner escribe muy rápido y termina con Enter; la pausa
+            // evita consultar la base de datos por cada carácter.
+            pausaBusqueda.playFromStart();
+        });
+
+        txtCodigo.setOnAction(event -> {
+            procesarEntradaCodigo();
+            event.consume();
+        });
+
+        txtCodigo.focusedProperty().addListener((obs, anterior, enfocado) -> {
+            if (!enfocado) {
+                pausaBusqueda.stop();
+                Platform.runLater(menuSugerencias::hide);
+            }
+        });
+    }
+
+    private void mostrarSugerencias(String texto) {
+
+        menuSugerencias.hide();
+        menuSugerencias.getItems().clear();
+
+        String filtro = texto == null ? "" : texto.trim();
+        if (filtro.isEmpty()) {
+            return;
+        }
+
+        List<Producto> resultados;
+        try {
+            resultados = productoDAO.buscarActivos(filtro);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return;
+        }
+
+        if (resultados == null || resultados.isEmpty()) {
+            return;
+        }
+
+        int limite = Math.min(resultados.size(), MAX_SUGERENCIAS);
+        for (int i = 0; i < limite; i++) {
+            Producto producto = resultados.get(i);
+
+            MenuItem sugerencia = new MenuItem(
+                    producto.getNombre() + " | Código: "
+                            + Objects.toString(producto.getCodigoBarras(), "Sin código")
+                            + " | Stock: " + producto.getExistencia());
+
+            sugerencia.setOnAction(event -> seleccionarSugerencia(producto));
+            menuSugerencias.getItems().add(sugerencia);
+        }
+
+        if (txtCodigo.getScene() != null
+                && txtCodigo.getScene().getWindow().isShowing()
+                && txtCodigo.isFocused()) {
+            menuSugerencias.show(txtCodigo, Side.BOTTOM, 0, 0);
+        }
+    }
+
+    private void seleccionarSugerencia(Producto producto) {
+
         if (producto == null) {
-
-            // Si no existe coincidencia exacta, conserva la búsqueda manual.
-            resolverProducto();
-
             return;
         }
 
-        // Seleccionar el producto y recuperar su último precio de compra.
+        menuSugerencias.hide();
+        pausaBusqueda.stop();
+
+        // elegirProducto también recupera y muestra el último precio de compra.
         elegirProducto(producto);
-
-        // Si no existe un precio anterior, se solicita capturarlo.
-        if (txtPrecio.getText() == null
-                || txtPrecio.getText().trim().isEmpty()) {
-
-            mostrarAlerta(
-                    "Precio de compra pendiente",
-                    "El producto " + producto.getNombre()
-                            + " todavía no tiene un precio de compra registrado."
-                            + "\nCaptura el precio para agregarlo.");
-
-            txtPrecio.requestFocus();
-            txtPrecio.selectAll();
-
-            return;
-        }
-
-        // Cada lectura del escáner representa una unidad.
-        txtCantidad.setText("1");
-
-        // Agregar automáticamente al carrito.
-        agregarProducto();
     }
 
     // =========================================================
@@ -433,6 +551,9 @@ public class RegistrarCompraController {
 
     @FXML
     private void resolverProducto() {
+
+        pausaBusqueda.stop();
+        menuSugerencias.hide();
 
         String texto = txtCodigo.getText().trim();
 
@@ -461,6 +582,9 @@ public class RegistrarCompraController {
     @FXML
     private void buscarProducto() {
 
+        pausaBusqueda.stop();
+        menuSugerencias.hide();
+
         String texto = txtCodigo.getText().trim();
 
         if (productoElegido != null
@@ -480,7 +604,9 @@ public class RegistrarCompraController {
 
         productoElegido = producto;
 
+        actualizandoCodigo = true;
         txtCodigo.setText(textoProducto(producto));
+        actualizandoCodigo = false;
 
         BigDecimal ultimoPrecio =
                 compraDAO.ultimoPrecioCompra(producto.getIdProducto());
@@ -591,6 +717,8 @@ public class RegistrarCompraController {
 
         if (agregarAlCarrito(productoElegido, cantidad, precio)) {
 
+            pausaBusqueda.stop();
+            menuSugerencias.hide();
             txtCodigo.clear();
             txtCantidad.setText("1");
             txtPrecio.clear();
